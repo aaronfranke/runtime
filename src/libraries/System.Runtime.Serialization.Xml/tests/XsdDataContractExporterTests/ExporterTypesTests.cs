@@ -93,6 +93,35 @@ namespace System.Runtime.Serialization.Xml.XsdDataContractExporterTests
                 Assert.Equal(exMsg, ex.Message);
         }
 
+        [Theory]
+        [InlineData(typeof(List<>))]
+        [InlineData(typeof(ExplicitlyEnumeratedList<>))]
+        public void OpenGenericCollection_IsNotExportable(Type type)
+        {
+            Assert.False(new XsdDataContractExporter().CanExport(type));
+            Assert.Throws<InvalidDataContractException>(() => new XsdDataContractExporter().GetSchemaTypeName(type));
+            Assert.Throws<InvalidDataContractException>(() => new XsdDataContractExporter().Export(type));
+        }
+
+        // Without a public GetEnumerator, the collection contract searches the type's interfaces for
+        // IEnumerable<T>, whose FullName is null when T is an unbound generic parameter.
+        public class ExplicitlyEnumeratedList<T> : IList<T>
+        {
+            public T this[int index] { get => default; set { } }
+            public int Count => 0;
+            public bool IsReadOnly => false;
+            public void Add(T item) { }
+            public void Clear() { }
+            public bool Contains(T item) => false;
+            public void CopyTo(T[] array, int arrayIndex) { }
+            public int IndexOf(T item) => -1;
+            public void Insert(int index, T item) { }
+            public bool Remove(T item) => false;
+            public void RemoveAt(int index) { }
+            IEnumerator<T> IEnumerable<T>.GetEnumerator() => Enumerable.Empty<T>().GetEnumerator();
+            IEnumerator IEnumerable.GetEnumerator() => Enumerable.Empty<T>().GetEnumerator();
+        }
+
         [ConditionalTheory(typeof(PlatformDetection), nameof(PlatformDetection.DataSetXmlSerializationIsSupported))]
         [ActiveIssue("https://github.com/dotnet/runtime/issues/82967", TestPlatforms.Browser | TestPlatforms.Wasi)]
         // Full-schema export - unprimed: a collection seen cold (read-write first) caches the plain collection shape (no constructor check).

@@ -5,7 +5,9 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.DotNet.RemoteExecutor;
 using Microsoft.Extensions.Configuration;
@@ -1470,6 +1472,39 @@ namespace Microsoft.Extensions.Logging.Console.Test
             Assert.Equal(expectedMessage2, sink.Writes[3].Message);
         }
 
+        [ConditionalTheory(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        [InlineData(false, false)]
+        [InlineData(false, true)]
+        [InlineData(true, false)]
+        [InlineData(true, true)]
+        public void FormatterThrows_ClearsSharedBuffer(bool failedBatch, bool nextBatch)
+        {
+            var console = new CollectingConsole();
+            using var processor = new ConsoleLoggerProcessor(console, console, ConsoleLoggerQueueFullMode.Wait, 32);
+            var logger = new ConsoleLogger("test", processor, new ThrowingFormatter(), null, new ConsoleLoggerOptions());
+
+            if (failedBatch)
+            {
+                Assert.Throws<FormatException>(() => logger.LogRecords(new[] { new Record("fail") }));
+            }
+            else
+            {
+                Assert.Throws<FormatException>(() => logger.LogInformation("fail"));
+            }
+
+            if (nextBatch)
+            {
+                logger.LogRecords(new[] { new Record("after") });
+            }
+            else
+            {
+                logger.LogInformation("after");
+            }
+
+            processor.Dispose();
+            Assert.Equal("after" + Environment.NewLine, console.Text);
+        }
+
         public static TheoryData<ConsoleLoggerFormat, LogLevel> FormatsAndLevels
         {
             get
@@ -1537,6 +1572,50 @@ namespace Microsoft.Extensions.Logging.Console.Test
 
         public static bool IsThreadingAndRemoteExecutorSupported =>
             PlatformDetection.IsMultithreadingSupported && RemoteExecutor.IsSupported;
+
+        private sealed class CollectingConsole : IConsole
+        {
+            private readonly StringBuilder _text = new StringBuilder();
+            public string Text
+            {
+                get
+                {
+                    lock (_text)
+                    {
+                        return _text.ToString();
+                    }
+                }
+            }
+            public void Write(string message)
+            {
+                lock (_text)
+                {
+                    _text.Append(message);
+                }
+            }
+        }
+
+        private sealed class Record(string message) : BufferedLogRecord
+        {
+            public override DateTimeOffset Timestamp => default;
+            public override LogLevel LogLevel => LogLevel.Information;
+            public override EventId EventId => default;
+            public override string FormattedMessage => message;
+        }
+
+        private sealed class ThrowingFormatter() : ConsoleFormatter("throwing")
+        {
+            public override void Write<TState>(in LogEntry<TState> entry, IExternalScopeProvider? scopeProvider, TextWriter writer)
+            {
+                string? message = entry.State is BufferedLogRecord record ? record.FormattedMessage : entry.Formatter(entry.State, entry.Exception);
+                if (message == "fail")
+                {
+                    writer.Write("partial output");
+                    throw new FormatException("formatter failure");
+                }
+                writer.WriteLine(message);
+            }
+        }
     }
 
     internal class TestLoggerProcessor : ConsoleLoggerProcessor
